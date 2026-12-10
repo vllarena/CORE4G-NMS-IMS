@@ -15,6 +15,50 @@ Web-based management system for Open5GS 5G Core and 4G EPC networks. Provides co
 
 ---
 
+## 🇪🇸 Despliegue Core 4G + IMS/VoLTE (esta rama)
+
+Esta rama documenta un despliegue real de **Open5GS 2.8.0 + IMS/VoLTE
+(Kamailio P/I/S-CSCF, PyHSS, RTPEngine) + NMS** sobre Ubuntu 22.04, con eNB
+conectada y llamadas VoLTE verificadas entre dos UE.
+
+| Documento | Contenido |
+|---|---|
+| [`docs/despliegue-core4g-ims.md`](docs/despliegue-core4g-ims.md) | Estado del despliegue: red, QoS, abonados, verificaciones y notas operativas |
+| [`docs/ansible-multisede.md`](docs/ansible-multisede.md) | Réplica en varias máquinas con Ansible: inventario, parámetros por sede, fases y validación |
+
+### Puesta en marcha (resumen)
+
+1. Ubuntu 22.04/24.04 con IP fija reservada en el DHCP, 4 GB+ de RAM y swap de 4 GB.
+2. Clonar este repo en `/opt/open5gs-nms` y crear el `.env` (nunca se commitea).
+3. Levantar el stack:
+
+   ```bash
+   docker compose up -d --build
+   # Si el DNS del host apunta a BIND y el build en bridge no resuelve:
+   COMPOSE_BAKE=false docker compose \
+     -f docker-compose.yml -f docker-compose.hostnet-build.yml up -d --build
+   ```
+
+4. Abrir `http://<ip>:8888` y ejecutar **Install → Configure → Sync Subscribers**
+   (API: `POST /api/ims/install`, `/api/ims/configure`, `/api/ims/sync-subscribers`).
+5. Verificar `GET /api/ims/status`: servicios IMS activos, peers Diameter
+   `I_Open`, `registeredUes` esperado; después, una llamada VoLTE real.
+
+### Avisos operativos
+
+- El realm Rx del P-CSCF debe ser el `Realm` real de `/etc/freeDiameter/pcrf.conf`
+  (en Open5GS: `localdomain`). Si no coincide, el `AAR` se rechaza con `3002`
+  y las llamadas devuelven `488`.
+- Reiniciar `kamailio-pcscf` invalida las SA IPsec de los UE: hay que forzar su
+  re-registro (modo avión o reinicio del cliente IMS) para volver a llamar.
+- No provisionar `pcc_rule` estáticas QCI1/QCI2 en los abonados: el QCI1 de voz
+  se crea dinámicamente por Rx. Las reglas estáticas provocan
+  `E_RABFailedToSetupList` en el attach.
+- En Ubuntu 22.04, PyHSS necesita Python 3.11 (venv) y drop-ins systemd; ver la
+  guía de despliegue.
+
+---
+
 ## 🎯 Overview
 
 Open5GS NMS simplifies the management of Open5GS deployments by providing:
