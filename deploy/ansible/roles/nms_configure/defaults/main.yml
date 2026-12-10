@@ -1,0 +1,15 @@
+---
+nms_api_base: "http://127.0.0.1:{{ nms_nginx_port | default(8888) }}"
+nms_admin_user: admin
+nms_admin_password: ""
+nms_state_dir: /var/lib/open5gs-nms-ansible
+
+nms_configure_core: true
+nms_configure_nat: true
+nms_nat_interface: ""
+
+nms_configure_ims: true
+nms_force_ims_install: false
+nms_rtp_port_min: 20000
+nms_rtp_port_max: 30000
+nms_additional_plmns: []

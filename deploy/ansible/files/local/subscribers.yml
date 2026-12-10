@@ -1,0 +1,23 @@
+---
+# Subscribers provisioned by the single-machine (student) flow.
+#
+# These are the lab's own test USIMs: IMSI 001010000008476 / MSISDN 00008476
+# and IMSI 001010000011069 / MSISDN 00011069, both with K/OPc of 32 zeros and
+# AMF 8000. Program your own SIMs to match, or edit this file before deploying
+# and re-run the playbook (creation is idempotent per IMSI).
+subscribers:
+  - imsi: "001010000008476"
+    msisdn: "00008476"
+    k: "00000000000000000000000000000000"
+    opc: "00000000000000000000000000000000"
+    amf: "8000"
+    internet_ip: "192.168.200.76"
+    ims_ip: "192.168.201.76"
+
+  - imsi: "001010000011069"
+    msisdn: "00011069"
+    k: "00000000000000000000000000000000"
+    opc: "00000000000000000000000000000000"
+    amf: "8000"
+    internet_ip: "192.168.200.69"
+    ims_ip: "192.168.201.69"

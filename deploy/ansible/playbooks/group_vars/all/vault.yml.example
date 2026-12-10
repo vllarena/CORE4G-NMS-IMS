@@ -1,0 +1,14 @@
+---
+# Secrets — create the encrypted counterpart next to this file:
+#
+#   ansible-vault create playbooks/group_vars/all/vault.yml
+#
+# with exactly these keys:
+#
+#   vault_nms_admin_password: "a-long-password"
+#
+# Then deploy with:
+#   ./run.sh --ask-vault-pass -i inventory/hosts.yml
+#
+# Never commit a plain-text password here.
+vault_nms_admin_password: ""

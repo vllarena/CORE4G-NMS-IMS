@@ -1,0 +1,21 @@
+---
+# Subscribers provisioned on this site. Both APNs, static addresses, no
+# pcc_rule (see the role's own comment on why a static QCI=1 is wrong).
+#
+# k/opc are 32 hex zeros — the test USIMs shipped with the lab.
+subscribers:
+  - imsi: "001010000008476"
+    msisdn: "00008476"
+    k: "00000000000000000000000000000000"
+    opc: "00000000000000000000000000000000"
+    amf: "8000"
+    internet_ip: "192.168.200.76"
+    ims_ip: "192.168.201.76"
+
+  - imsi: "001010000011069"
+    msisdn: "00011069"
+    k: "00000000000000000000000000000000"
+    opc: "00000000000000000000000000000000"
+    amf: "8000"
+    internet_ip: "192.168.200.69"
+    ims_ip: "192.168.201.69"

@@ -1,0 +1,22 @@
+---
+# Re-run only the checks, against an already-deployed host.
+#
+#   ./deploy/ansible/run.sh -i deploy/ansible/inventory/hosts.yml --ask-vault-pass \
+#       -e @deploy/ansible/playbooks/verify.yml
+# is NOT how to do this. Use:
+#
+#   ansible-playbook -i deploy/ansible/inventory/hosts.yml deploy/ansible/playbooks/verify.yml \
+#       --ask-vault-pass
+- name: Verify a Core 4G + IMS/VoLTE site
+  hosts: core4g
+  gather_facts: false
+  pre_tasks:
+    - name: Resolve the admin password
+      ansible.builtin.set_fact:
+        nms_admin_password: >-
+          {{ nms_admin_password
+             if (nms_admin_password | length > 0)
+             else (vault_nms_admin_password | default('')) }}
+      no_log: true
+  roles:
+    - verify

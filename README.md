@@ -25,8 +25,28 @@ conectada y llamadas VoLTE verificadas entre dos UE.
 |---|---|
 | [`docs/despliegue-core4g-ims.md`](docs/despliegue-core4g-ims.md) | Estado del despliegue: red, QoS, abonados, verificaciones y notas operativas |
 | [`docs/ansible-multisede.md`](docs/ansible-multisede.md) | Réplica en varias máquinas con Ansible: inventario, parámetros por sede, fases y validación |
+| [`deploy/ansible/README.md`](deploy/ansible/README.md) | Kit de despliegue automático (una máquina o varias sedes por SSH) |
 
-### Puesta en marcha (resumen)
+### Despliegue automático en una sola máquina
+
+En una Ubuntu 22.04/24.04 limpia, con IP fija y salida a Internet, **un solo
+comando** deja el host completo: sistema, Docker, MongoDB, los 17 NFs de
+Open5GS, el NMS, la configuración del core (PLMN, binds, pools `internet`/`ims`,
+NAT), IMS/VoLTE y los abonados de prueba.
+
+```bash
+sudo apt-get update && sudo apt-get install -y git
+git clone https://github.com/vllarena/CORE4G-NMS-IMS.git
+cd CORE4G-NMS-IMS
+sudo ./deploy/ansible/run-local.sh
+```
+
+Al terminar imprime la URL (`http://<ip>:8888/`), el usuario `admin` y la
+contraseña generada. Tarda 40–60 minutos en un host limpio y es idempotente:
+volver a ejecutarlo es seguro y mucho más rápido. Para varias sedes por SSH,
+ver [`deploy/ansible/README.md`](deploy/ansible/README.md).
+
+### Puesta en marcha manual (resumen)
 
 1. Ubuntu 22.04/24.04 con IP fija reservada en el DHCP, 4 GB+ de RAM y swap de 4 GB.
 2. Clonar este repo en `/opt/open5gs-nms` y crear el `.env` (nunca se commitea).

@@ -34,6 +34,12 @@ services:
       com.open5gs.nms.service: "nginx"
 
   backend:
+    # Explicit image name so `docker compose build` tags it predictably and
+    # `docker compose pull` can fetch a pre-built image from a registry.
+    # Defaults to the local tag, which keeps a plain `docker compose build`
+    # working with no .env change at all. deploy/ansible/run.sh sets this to
+    # <registry>/open5gs-nms-backend:<tag> for a pull-based multi-site deploy.
+    image: ${NMS_BACKEND_IMAGE:-open5gs-nms-backend:local}
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -184,6 +190,8 @@ services:
       com.open5gs.nms.service: "backend"
 
   frontend:
+    # See the backend service above for why this carries an explicit image name.
+    image: ${NMS_FRONTEND_IMAGE:-open5gs-nms-frontend:local}
     build:
       context: ./frontend
       dockerfile: Dockerfile

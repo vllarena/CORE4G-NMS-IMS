@@ -1,0 +1,169 @@
+---
+# Each role logs in for itself rather than depending on nms_configure's facts,
+# so `--tags` runs and the standalone verify playbook keep working.
+- name: Log in to the NMS API
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/auth/login"
+    method: POST
+    body_format: json
+    body:
+      username: "{{ nms_admin_user }}"
+      password: "{{ nms_admin_password }}"
+    status_code: [200, 401, 500, 503]
+  register: subs_login
+  until: subs_login.status | default(0) == 200
+  retries: 30
+  delay: 5
+  failed_when: false
+  no_log: true
+
+- name: Fail clearly when the credentials are rejected
+  ansible.builtin.assert:
+    that:
+      - subs_login.status == 200
+    fail_msg: "Login failed (HTTP {{ subs_login.status }})."
+    quiet: true
+
+- name: Keep the session cookies
+  ansible.builtin.set_fact:
+    subs_cookie_header: >-
+      {{ subs_login.cookies | dict2items | map(attribute='key')
+         | zip(subs_login.cookies | dict2items | map(attribute='value'))
+         | map('join', '=') | join('; ') }}
+  no_log: true
+
+- name: Resolve the subscribers file
+  ansible.builtin.set_fact:
+    subs_file_effective: >-
+      {{ subscribers_file
+         if (subscribers_file | length > 0)
+         else (playbook_dir ~ '/../files/' ~ site_id ~ '/subscribers.yml') }}
+
+- name: Read the subscriber list
+  ansible.builtin.include_vars:
+    file: "{{ subs_file_effective }}"
+    name: subs_data
+
+- name: Look up every subscriber
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/subscribers/{{ item.imsi }}"
+    headers:
+      Cookie: "{{ subs_cookie_header }}"
+    status_code: [200, 404]
+  register: subs_lookup
+  loop: "{{ subs_data.subscribers }}"
+  loop_control:
+    label: "{{ item.imsi }}"
+
+- name: Create the missing subscribers
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/subscribers"
+    method: POST
+    body_format: json
+    headers:
+      Cookie: "{{ subs_cookie_header }}"
+    body:
+      imsi: "{{ item.item.imsi }}"
+      msisdn: ["{{ item.item.msisdn }}"]
+      security:
+        k: "{{ item.item.k }}"
+        opc: "{{ item.item.opc }}"
+        amf: "{{ item.item.amf }}"
+        op: null
+      # 1 Gbps, matching the reference deployment's "unlimited" AMBR.
+      ambr:
+        uplink: { value: 1, unit: 3 }
+        downlink: { value: 1, unit: 3 }
+      slice:
+        - sst: 1
+          sd: "000001"
+          default_indicator: true
+          session:
+            # internet: QCI 9 / ARP 8
+            - name: internet
+              type: 1
+              ambr:
+                uplink: { value: 1, unit: 3 }
+                downlink: { value: 1, unit: 3 }
+              qos:
+                index: 9
+                arp:
+                  priority_level: 8
+                  pre_emption_capability: 1
+                  pre_emption_vulnerability: 1
+              ue:
+                ipv4: "{{ item.item.internet_ip }}"
+            # ims: QCI 5 / ARP 1. No pcc_rule here on purpose: a static QCI=1
+            # bearer is rejected by real eNBs during attach. Voice's dedicated
+            # bearer is created dynamically by the P-CSCF via Rx.
+            - name: ims
+              type: 1
+              ambr:
+                uplink: { value: 1530, unit: 1 }
+                downlink: { value: 3850, unit: 1 }
+              qos:
+                index: 5
+                arp:
+                  priority_level: 1
+                  pre_emption_capability: 1
+                  pre_emption_vulnerability: 1
+              ue:
+                ipv4: "{{ item.item.ims_ip }}"
+      access_restriction_data: 32
+      subscriber_status: 0
+      network_access_mode: 0
+      operator_determined_barring: 0
+      subscribed_rau_tau_timer: 12
+    status_code: [201]
+  loop: "{{ subs_lookup.results }}"
+  loop_control:
+    label: "{{ item.item.imsi }}"
+  when: item.status == 404
+  register: subs_created
+
+- name: Report what was created
+  ansible.builtin.debug:
+    msg: >-
+      Subscribers: {{ subs_created.results | default([])
+                      | selectattr('status', 'defined')
+                      | selectattr('status', 'equalto', 201) | list | length }} created,
+      {{ subs_lookup.results | selectattr('status', 'equalto', 200) | list | length }} already present.
+
+- name: Sync subscribers into PyHSS (IMS)
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/ims/sync-subscribers"
+    method: POST
+    headers:
+      Cookie: "{{ subs_cookie_header }}"
+    status_code: 200
+    timeout: 600
+  register: subs_sync
+  when: nms_configure_ims | bool
+
+- name: Assert the IMS sync covered every subscriber
+  ansible.builtin.assert:
+    that:
+      - subs_sync.json.synced | default(0) | int >= (subs_data.subscribers | length)
+    fail_msg: >-
+      IMS sync covered {{ subs_sync.json.synced | default(0) }}/{{ subs_data.subscribers | length }}
+      (failed: {{ subs_sync.json.failed | default([]) | join(', ') }}).
+    quiet: true
+  when: nms_configure_ims | bool
+
+- name: Show the IMS sync summary
+  ansible.builtin.debug:
+    msg: >-
+      PyHSS: {{ subs_sync.json.synced | default(0) }} synced,
+      {{ subs_sync.json.removed | default(0) }} removed,
+      {{ subs_sync.json.failed | default([]) | length }} failed.
+  when: nms_configure_ims | bool
+
+- name: Fail on partial IMS sync
+  ansible.builtin.assert:
+    that:
+      - (subs_sync.json.failed | default([]) | length) == 0
+    fail_msg: "Some subscribers failed to sync into PyHSS: {{ subs_sync.json.failed | default([]) | join(', ') }}"
+    quiet: true
+  when:
+    - nms_configure_ims | bool
+    - subscribers_strict_sync | bool

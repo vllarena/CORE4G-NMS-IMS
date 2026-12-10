@@ -1,0 +1,150 @@
+---
+- name: Build the expected IMS domain
+  ansible.builtin.set_fact:
+    verify_ims_domain: >-
+      ims.mnc{{ '%03d' | format(nms_plmn_mnc | int) }}.mcc{{ '%03d' | format(nms_plmn_mcc | int) }}.3gppnetwork.org
+
+- name: Log in to the NMS API
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/auth/login"
+    method: POST
+    body_format: json
+    body:
+      username: "{{ nms_admin_user }}"
+      password: "{{ nms_admin_password }}"
+    status_code: [200, 401, 500, 503]
+  register: verify_login
+  until: verify_login.status | default(0) == 200
+  retries: 10
+  delay: 5
+  failed_when: false
+  no_log: true
+
+- name: Fail clearly when the credentials are rejected
+  ansible.builtin.assert:
+    that:
+      - verify_login.status == 200
+    fail_msg: "Login failed (HTTP {{ verify_login.status }})."
+    quiet: true
+
+- name: Keep the session cookies
+  ansible.builtin.set_fact:
+    verify_cookie_header: >-
+      {{ verify_login.cookies | dict2items | map(attribute='key')
+         | zip(verify_login.cookies | dict2items | map(attribute='value'))
+         | map('join', '=') | join('; ') }}
+  no_log: true
+
+- name: Check the health endpoint
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:3001/api/health"
+    status_code: 200
+  register: verify_health
+
+- name: Count the active Open5GS network functions
+  ansible.builtin.shell: |
+    active=0
+    down=""
+    for nf in nrf scp amf smf upf ausf udm udr pcf nssf bsf mme hss pcrf sgwc sgwu sepp; do
+      unit="open5gs-${nf}d"
+      if systemctl is-active --quiet "$unit"; then
+        active=$((active + 1))
+      else
+        down="$down $unit"
+      fi
+    done
+    printf '%s\n%s\n' "$active" "${down# }"
+  register: verify_nf_count
+  changed_when: false
+
+- name: Split the NF result
+  ansible.builtin.set_fact:
+    verify_nf_active: "{{ verify_nf_count.stdout_lines[0] | trim | int }}"
+    verify_nf_down: "{{ verify_nf_count.stdout_lines[1] | trim }}"
+
+- name: Read the IMS status
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/ims/status"
+    headers:
+      Cookie: "{{ verify_cookie_header }}"
+    status_code: 200
+  register: verify_ims
+  when: nms_configure_ims | bool
+
+- name: Read the subscriber total
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/subscribers?limit=1"
+    headers:
+      Cookie: "{{ verify_cookie_header }}"
+    status_code: 200
+  register: verify_subs
+
+# Asks the BIND instance this deployment just configured, deliberately NOT the
+# host resolver: whether the host's own /etc/resolv.conf points at BIND is a
+# separate (and optional) step, while the zone itself is what the core NFs and
+# Kamailio's cdp must be able to resolve. Falls back to getent when dig is not
+# installed, and never fails the play on its own — the assert below reports it.
+- name: Resolve the IMS domain against the local BIND instance
+  ansible.builtin.shell: |
+    if command -v dig >/dev/null 2>&1; then
+      dig +short +time=2 +tries=2 @127.0.0.1 {{ verify_ims_domain }} A
+    else
+      getent hosts {{ verify_ims_domain }} | awk '{print $1}'
+    fi
+  register: verify_dns
+  changed_when: false
+  failed_when: false
+  when: nms_configure_ims | bool
+
+- name: Assert the core is healthy
+  ansible.builtin.assert:
+    that:
+      - verify_health.status == 200
+      - verify_nf_active | int >= (nms_verify_min_nfs | int)
+      - verify_subs.json.total | default(0) | int >= 1
+    fail_msg: >-
+      Core check failed: health={{ verify_health.status }},
+      active NFs={{ verify_nf_active }}/{{ nms_verify_min_nfs }},
+      down: {{ verify_nf_down | default('none') }},
+      subscribers={{ verify_subs.json.total | default(0) }}.
+    quiet: true
+
+- name: Assert IMS is installed and its services are up
+  ansible.builtin.assert:
+    that:
+      - verify_ims.json.installed | default(false)
+      - verify_ims.json.smfImsConfigured | default(false)
+      - verify_ims.json.dnsConfigured | default(false)
+      - verify_ims.json.imsEnabled | default(false)
+      - verify_ims.json.imsSubscribers | default(0) | int >= (verify_subs.json.total | default(0) | int)
+    fail_msg: >-
+      IMS check failed: installed={{ verify_ims.json.installed | default(false) }},
+      smfImsConfigured={{ verify_ims.json.smfImsConfigured | default(false) }},
+      dnsConfigured={{ verify_ims.json.dnsConfigured | default(false) }},
+      imsEnabled={{ verify_ims.json.imsEnabled | default(false) }},
+      imsSubscribers={{ verify_ims.json.imsSubscribers | default(0) }}/{{ verify_subs.json.total | default(0) }}.
+      Check the IMS page and /api/ims/status on the host.
+    quiet: true
+  when: nms_configure_ims | bool
+
+- name: Assert the IMS domain resolves
+  ansible.builtin.assert:
+    that:
+      - verify_dns.stdout | default('') | trim | length > 0
+    fail_msg: >-
+      {{ verify_ims_domain }} does not resolve against 127.0.0.1. Every 5GC NF
+      resolves its own FQDN at startup and exits if it cannot, and Kamailio's
+      cdp does the same at connect time — fix DNS (BIND listen-on + the
+      generated zone) before trusting any IMS result.
+    quiet: true
+  when: nms_configure_ims | bool
+
+- name: Deployment summary
+  ansible.builtin.debug:
+    msg:
+      - "Host:            {{ inventory_hostname }} ({{ ansible_host | default('local') }})"
+      - "Core:            {{ verify_nf_active }}/{{ nms_verify_min_nfs }} active Open5GS NFs (down: {{ verify_nf_down | default('none') }})"
+      - "Subscribers:     {{ verify_subs.json.total | default(0) }} in Open5GS"
+      - "IMS:             installed={{ (verify_ims.json | default({})).installed | default('n/a') }}, enabled={{ (verify_ims.json | default({})).imsEnabled | default('n/a') }}, imsSubscribers={{ (verify_ims.json | default({})).imsSubscribers | default('n/a') }}"
+      - "IMS domain:      {{ verify_ims_domain }} -> {{ verify_dns.stdout | default('not checked') | trim }}"
+      - "UI:              http://{{ nms_public_host | default(ansible_default_ipv4.address | default('127.0.0.1')) }}:{{ nms_nginx_port | default(8888) }}/"

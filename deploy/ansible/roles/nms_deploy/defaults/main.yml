@@ -1,0 +1,29 @@
+---
+# Where the checkout lives on the target.
+nms_repo_url: "https://github.com/vllarena/CORE4G-NMS-IMS.git"
+nms_repo_version: main
+nms_source: git
+nms_source_path: /opt/open5gs-nms
+
+# build | pull | none
+nms_images_mode: build
+nms_registry: ""
+nms_image_tag: local
+nms_force_build: false
+
+nms_mongo_mode: auto
+nms_skip_firewall: false
+nms_nginx_port: 8888
+nms_grafana_password: ""
+nms_genieacs_jwt: ""
+nms_timezone: Europe/Madrid
+nms_public_host: "{{ core_ip | default(ansible_default_ipv4.address | default('127.0.0.1')) }}"
+
+nms_backend_image: >-
+  {{ (nms_registry ~ '/open5gs-nms-backend:' ~ nms_image_tag)
+     if (nms_registry | length > 0)
+     else ('open5gs-nms-backend:' ~ nms_image_tag) }}
+nms_frontend_image: >-
+  {{ (nms_registry ~ '/open5gs-nms-frontend:' ~ nms_image_tag)
+     if (nms_registry | length > 0)
+     else ('open5gs-nms-frontend:' ~ nms_image_tag) }}

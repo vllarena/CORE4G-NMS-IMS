@@ -1,0 +1,17 @@
+---
+# Single-host / same-machine deployment (student flow).
+#
+# run-local.sh feeds core_ip, wan_interface, nms_admin_password and
+# nms_source_path in as extra vars after detecting them on the host.
+#
+# The host is called `localhost` but uses the LOCAL connection type, so no SSH
+# is involved; `run-local.sh` must run as root, which is why become is off.
+all:
+  children:
+    core4g:
+      hosts:
+        localhost:
+          ansible_connection: local
+          ansible_become: false
+          ansible_python_interpreter: /usr/bin/python3
+          site_id: local

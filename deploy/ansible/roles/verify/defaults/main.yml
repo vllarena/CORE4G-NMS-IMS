@@ -1,0 +1,6 @@
+---
+nms_api_base: "http://127.0.0.1:{{ nms_nginx_port | default(8888) }}"
+nms_admin_user: admin
+nms_admin_password: ""
+nms_configure_ims: true
+nms_verify_min_nfs: 17

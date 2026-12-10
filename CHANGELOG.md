@@ -4,7 +4,62 @@ All notable changes to open5gs-nms are documented here.
 
 ---
 
-## [v2.0-beta_0.83] - 2026-11-27
+## [v2.0-beta_0.84] - 2026-12-10
+
+### Added — one-command Ansible deployment (`deploy/ansible/`)
+
+The repository is now public and can be deployed by cloning it and running a
+single command. `deploy/ansible/` provisions a complete site: base OS, Docker,
+MongoDB, the 17 Open5GS NFs, the NMS stack, the core network configuration
+(PLMN, S1-MME/NGAP/GTP-U binds, the `internet` and `ims` UE pools, NAT), IMS
+and VoLTE, and the test subscribers.
+
+```bash
+git clone https://github.com/vllarena/CORE4G-NMS-IMS.git
+cd CORE4G-NMS-IMS
+sudo ./deploy/ansible/run-local.sh
+```
+
+It runs on `ansible.builtin` alone, so `ansible-core` from the distribution is
+enough and there is no Galaxy step. Ansible ORCHESTRATES the existing
+idempotent `backup-restore/bootstrap-fresh-host.sh` rather than reimplementing
+package installation — the AVX-less MongoDB fallback, the apt lock races, Node
+20 and the FRR dpkg trap all stay in the one place that already handles them.
+Core configuration and IMS go through the NMS API (`/api/auto-config/apply`,
+`/api/ims/install`, `/api/ims/configure`, `/api/ims/sync-subscribers`), so the
+17 YAMLs are never hand-written.
+
+Five roles: `base_os`, `nms_deploy`, `nms_configure`, `subscribers`, `verify`.
+Long steps are keyed on a sha1 of their own payload in
+`/var/lib/open5gs-nms-ansible/`, so a re-run skips what is already applied and
+re-applies when a variable (pool, PLMN, RTP range) actually changed.
+Subscribers are created only when absent (idempotent per IMSI) and are written
+without static `pcc_rule` QCI1/QCI2 entries — the voice bearer is created
+dynamically by the P-CSCF over Rx, and a static one makes real eNBs reject the
+attach.
+
+Three things had to change outside the new directory:
+
+- `bootstrap-fresh-host.sh` gained `SKIP_COMPOSE_UP`, because a pull-based
+  deployment has to run `docker compose pull` after Docker exists and before
+  the stack starts, which the script cannot know. Its health wait now lives
+  inside the `else` branch so the skip path does not wait for a backend it did
+  not start.
+- `docker-compose.yml` now names the backend and frontend images
+  (`image: ${NMS_BACKEND_IMAGE:-open5gs-nms-backend:local}` and the frontend
+  equivalent). A service with only `build:` cannot be `pull`ed at all, so a
+  registry-based multi-site deployment had no way to work; the default keeps a
+  plain `docker compose build` behaving exactly as before.
+- `run-local.sh` generates the first-run admin password, the Grafana admin
+  password and the GenieACS UI JWT secret, persists all three in `.env`, and
+  prints them at the end. Grafana and GenieACS otherwise ship with `open5gs`
+  and `changeme`, which is not something to leave on a routable address.
+
+A two-site lab inventory (`192.168.168.253` / `.254`) ships as
+`inventory/hosts.example.yml`; each site is provisioned to completion before
+the next one starts (`serial: 1`), and secrets come from `ansible-vault`.
+
+---
 
 ### Fixed — a MongoDB boot race left four NFs down with nothing to reset
 

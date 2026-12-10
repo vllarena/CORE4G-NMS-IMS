@@ -1,0 +1,6 @@
+---
+- name: Restart systemd-logind after a hostname change
+  ansible.builtin.systemd:
+    name: systemd-logind
+    state: restarted
+  failed_when: false

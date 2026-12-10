@@ -1,0 +1,8 @@
+---
+nms_api_base: "http://127.0.0.1:{{ nms_nginx_port | default(8888) }}"
+nms_admin_user: admin
+nms_admin_password: ""
+nms_manage_subscribers: true
+subscribers_file: ""
+nms_configure_ims: true
+subscribers_strict_sync: true

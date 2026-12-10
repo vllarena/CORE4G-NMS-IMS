@@ -1,0 +1,280 @@
+---
+# ── Session / API login ──────────────────────────────────────────────────────
+- name: Wait for the Nginx front door
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ nms_nginx_port | default(8888) }}"
+    timeout: 120
+
+- name: Log in to the NMS API
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/auth/login"
+    method: POST
+    body_format: json
+    body:
+      username: "{{ nms_admin_user }}"
+      password: "{{ nms_admin_password }}"
+    status_code: [200, 401, 500, 503]
+  register: nms_login
+  until: nms_login.status | default(0) == 200
+  retries: 30
+  delay: 5
+  failed_when: false
+  no_log: true
+
+- name: Fail clearly when the credentials are rejected
+  ansible.builtin.assert:
+    that:
+      - nms_login.status == 200
+    fail_msg: >-
+      Login failed (HTTP {{ nms_login.status }}). If this host has already been
+      deployed, nms_admin_password must match the existing admin password, not
+      the .env FIRST_RUN_PASSWORD, which only applies to a brand-new install.
+    quiet: true
+
+- name: Keep the session cookies
+  ansible.builtin.set_fact:
+    nms_cookies: "{{ nms_login.cookies }}"
+    nms_cookie_header: >-
+      {{ nms_login.cookies | dict2items | map(attribute='key')
+         | zip(nms_login.cookies | dict2items | map(attribute='value'))
+         | map('join', '=') | join('; ') }}
+  no_log: true
+
+- name: Confirm the session works
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/auth/me"
+    headers:
+      Cookie: "{{ nms_cookie_header }}"
+    status_code: 200
+  register: nms_me
+  no_log: true
+
+# ── Core network: PLMN, binds, UE pools, NAT ─────────────────────────────────
+# This is what turns the stock Open5GS sample configs (999/70, 10.45.0.0/16,
+# loopback binds) into an operator's real network. It edits mme/amf/sgwu/sgwc/
+# upf/smf/nrf through the NMS, and also applies the data-plane prerequisites
+# (ip_forward, FORWARD accepts, MSS clamp) that a fresh host otherwise lacks.
+- name: Detect the default-route interface when none was supplied
+  ansible.builtin.shell: "ip -4 route show default | awk '{print $5; exit}'"
+  register: nms_default_iface
+  changed_when: false
+  when:
+    - nms_configure_core | bool
+    - nms_nat_interface | length == 0
+
+- name: Resolve the NAT interface
+  ansible.builtin.set_fact:
+    nms_nat_interface_effective: >-
+      {{ nms_nat_interface
+         if (nms_nat_interface | length > 0)
+         else (nms_default_iface.stdout | default('') | trim) }}
+  when: nms_configure_core | bool
+
+- name: Refuse to configure NAT without an interface
+  ansible.builtin.assert:
+    that:
+      - not (nms_configure_nat | bool) or (nms_nat_interface_effective | length > 0)
+    fail_msg: "Cannot determine the default-route interface. Set nms_nat_interface explicitly."
+    quiet: true
+  when: nms_configure_core | bool
+
+- name: Build the Auto-Config payload
+  ansible.builtin.set_fact:
+    nms_core_body:
+      applyPlmn: true
+      applyInterfaces: true
+      applyPfcp: true
+      applySessionPools: true
+      plmn4g:
+        - mcc: "{{ nms_plmn_mcc }}"
+          mnc: "{{ nms_plmn_mnc }}"
+          tac: "{{ nms_tac | int }}"
+      plmn5g:
+        - mcc: "{{ nms_plmn_mcc }}"
+          mnc: "{{ nms_plmn_mnc }}"
+          tac: "{{ nms_tac | int }}"
+      s1mmeIP: "{{ core_ip }}"
+      sgwuGtpIP: "{{ core_ip }}"
+      amfNgapIP: "{{ core_ip }}"
+      upfGtpIP: "{{ core_ip }}"
+      localUpfOnly: true
+      localSgwuOnly: true
+      # One pool per APN, with an explicit dev: Auto-Config derives its FORWARD
+      # accept rules from sessionPools[].dev, so leaving it off silently skips
+      # ogstun/ogstun2 and every UE packet is dropped by Docker's DROP policy.
+      sessionPools:
+        - subnet: "{{ nms_internet_pool }}"
+          gateway: "{{ nms_internet_gateway }}"
+          dnn: internet
+          dev: ogstun
+        - subnet: "{{ nms_ims_pool }}"
+          gateway: "{{ nms_ims_gateway }}"
+          dnn: ims
+          dev: ogstun2
+      # The endpoint still validates these when applySessionPools is on, but
+      # sessionPools above takes precedence in the actual write. IPv6 is not
+      # used by this deployment; the values only have to be well formed.
+      sessionPoolIPv4Subnet: "{{ nms_internet_pool }}"
+      sessionPoolIPv4Gateway: "{{ nms_internet_gateway }}"
+      sessionPoolIPv6Subnet: "fd00:200::/64"
+      sessionPoolIPv6Gateway: "fd00:200::1"
+      configureNAT: "{{ nms_configure_nat | bool }}"
+      natInterface: "{{ nms_nat_interface_effective }}"
+  when: nms_configure_core | bool
+
+- name: Fingerprint the core configuration
+  ansible.builtin.set_fact:
+    nms_core_hash: "{{ nms_core_body | to_json | hash('sha1') }}"
+  when: nms_configure_core | bool
+
+- name: Look for a previous core configuration marker
+  ansible.builtin.stat:
+    path: "{{ nms_state_dir }}/core-config.sha1"
+  register: nms_core_marker
+  when: nms_configure_core | bool
+
+- name: Read the previous core configuration marker
+  ansible.builtin.slurp:
+    src: "{{ nms_state_dir }}/core-config.sha1"
+  register: nms_core_marker_content
+  when:
+    - nms_configure_core | bool
+    - nms_core_marker.stat.exists
+
+- name: Decide whether core configuration must be applied
+  ansible.builtin.set_fact:
+    nms_core_changed: >-
+      {{ (not nms_core_marker.stat.exists)
+         or ((nms_core_marker_content.content | b64decode | trim) != nms_core_hash) }}
+  when: nms_configure_core | bool
+
+- name: Apply the core network configuration
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/auto-config/apply"
+    method: POST
+    body_format: json
+    body: "{{ nms_core_body }}"
+    headers:
+      Cookie: "{{ nms_cookie_header }}"
+    status_code: 200
+    timeout: 900
+  register: nms_core_apply
+  when:
+    - nms_configure_core | bool
+    - nms_core_changed | bool
+
+- name: Record the applied core configuration
+  ansible.builtin.copy:
+    content: "{{ nms_core_hash }}"
+    dest: "{{ nms_state_dir }}/core-config.sha1"
+    mode: "0644"
+  when:
+    - nms_configure_core | bool
+    - nms_core_changed | bool
+
+- name: Show the core configuration result
+  ansible.builtin.debug:
+    msg: "{{ nms_core_apply.json.message | default('applied') }} (files: {{ nms_core_apply.json.updatedFiles | default([]) | join(', ') }})"
+  when:
+    - nms_configure_core | bool
+    - nms_core_changed | bool
+
+# ── IMS / VoLTE ──────────────────────────────────────────────────────────────
+- name: Read the IMS status
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/ims/status"
+    headers:
+      Cookie: "{{ nms_cookie_header }}"
+    status_code: 200
+  register: nms_ims_status
+  when: nms_configure_ims | bool
+
+- name: "Install IMS packages (long: ~10-20 minutes)"
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/ims/install"
+    method: POST
+    headers:
+      Cookie: "{{ nms_cookie_header }}"
+    status_code: 200
+    timeout: 3600
+  register: nms_ims_install
+  when:
+    - nms_configure_ims | bool
+    - nms_force_ims_install | bool or not (nms_ims_status.json.installed | default(false))
+
+- name: Build the IMS configuration payload
+  ansible.builtin.set_fact:
+    nms_ims_body:
+      pcscfIp: "{{ core_ip }}"
+      pcscfPort: 5060
+      icscfIp: 127.0.1.1
+      icscfPort: 4060
+      scscfIp: 127.0.1.2
+      scscfPort: 6060
+      rtpEngineIp: "{{ core_ip }}"
+      rtpPortMin: "{{ nms_rtp_port_min | int }}"
+      rtpPortMax: "{{ nms_rtp_port_max | int }}"
+      dnsIp: "{{ core_ip }}"
+      mcc: "{{ nms_plmn_mcc }}"
+      mnc: "{{ nms_plmn_mnc }}"
+      additionalPlmns: "{{ nms_additional_plmns }}"
+  when: nms_configure_ims | bool
+
+- name: Fingerprint the IMS configuration
+  ansible.builtin.set_fact:
+    nms_ims_hash: "{{ nms_ims_body | to_json | hash('sha1') }}"
+  when: nms_configure_ims | bool
+
+- name: Look for a previous IMS configuration marker
+  ansible.builtin.stat:
+    path: "{{ nms_state_dir }}/ims-config.sha1"
+  register: nms_ims_marker
+  when: nms_configure_ims | bool
+
+- name: Read the previous IMS configuration marker
+  ansible.builtin.slurp:
+    src: "{{ nms_state_dir }}/ims-config.sha1"
+  register: nms_ims_marker_content
+  when:
+    - nms_configure_ims | bool
+    - nms_ims_marker.stat.exists
+
+- name: Decide whether IMS must be configured
+  ansible.builtin.set_fact:
+    nms_ims_needs_config: >-
+      {{ (not (nms_ims_status.json.hasSavedConfig | default(false)))
+         or (not nms_ims_marker.stat.exists)
+         or ((nms_ims_marker_content.content | b64decode | trim) != nms_ims_hash) }}
+  when: nms_configure_ims | bool
+
+- name: Configure IMS and start its services
+  ansible.builtin.uri:
+    url: "{{ nms_api_base }}/api/ims/configure"
+    method: POST
+    body_format: json
+    body: "{{ nms_ims_body }}"
+    headers:
+      Cookie: "{{ nms_cookie_header }}"
+    status_code: 200
+    timeout: 1800
+  register: nms_ims_configure
+  when:
+    - nms_configure_ims | bool
+    - nms_ims_needs_config | bool
+
+- name: Record the applied IMS configuration
+  ansible.builtin.copy:
+    content: "{{ nms_ims_hash }}"
+    dest: "{{ nms_state_dir }}/ims-config.sha1"
+    mode: "0644"
+  when:
+    - nms_configure_ims | bool
+    - nms_ims_needs_config | bool
+
+- name: Show the IMS configuration result
+  ansible.builtin.debug:
+    msg: "IMS domain: {{ nms_ims_configure.json.imsDomain | default('unchanged') }}"
+  when:
+    - nms_configure_ims | bool
+    - nms_ims_needs_config | bool

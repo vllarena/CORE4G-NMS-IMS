@@ -1,0 +1,56 @@
+---
+# Shared defaults for every site. Per-site values belong in the inventory.
+# Secrets belong in playbooks/group_vars/all/vault.yml (see README.md).
+
+# ── Repository / source ──────────────────────────────────────────────────────
+# Student flow runs from an already-cloned checkout: run-local.sh passes
+# nms_source_path and nms_source=local. The lab flow clones onto the target.
+nms_repo_url: "https://github.com/vllarena/CORE4G-NMS-IMS.git"
+nms_repo_version: main
+nms_source: git
+nms_source_path: /opt/open5gs-nms
+
+# build = compile the images on the target (no registry needed, ~20 min)
+# pull  = fetch pre-built images from nms_registry (needs `docker login`)
+# none  = images already present; only run compose up
+nms_images_mode: build
+nms_registry: ""
+nms_image_tag: local
+nms_force_build: false
+
+# ── NMS ──────────────────────────────────────────────────────────────────────
+nms_nginx_port: 8888
+nms_admin_user: admin
+# Override in inventory/vault. Empty = keep whatever .env already has (the
+# first run then generates one; run-local.sh captures it).
+nms_admin_password: ""
+nms_mongo_mode: auto
+nms_skip_firewall: false
+nms_timezone: Europe/Madrid
+
+# ── Core network (Auto-Config) ───────────────────────────────────────────────
+# core_ip is set per host: the address the NFs/IMS bind to.
+nms_configure_core: true
+nms_plmn_mcc: "001"
+nms_plmn_mnc: "01"
+nms_tac: 1
+nms_internet_pool: 192.168.200.0/24
+nms_internet_gateway: 192.168.200.1
+nms_ims_pool: 192.168.201.0/24
+nms_ims_gateway: 192.168.201.1
+nms_configure_nat: true
+# Empty = interface carrying the default route, detected on the target.
+nms_nat_interface: ""
+
+# ── IMS / VoLTE ──────────────────────────────────────────────────────────────
+nms_configure_ims: true
+nms_force_ims_install: false
+nms_rtp_port_min: 20000
+nms_rtp_port_max: 30000
+# Optional extra PLMNs: [{ mcc: "001", mnc: "02" }]
+nms_additional_plmns: []
+
+# ── Subscribers ──────────────────────────────────────────────────────────────
+nms_manage_subscribers: true
+# Empty = files/{{ site_id }}/subscribers.yml
+subscribers_file: ""

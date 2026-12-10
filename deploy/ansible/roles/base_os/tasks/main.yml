@@ -1,0 +1,106 @@
+---
+- name: Assert the target is Ubuntu 22.04/24.04
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution == "Ubuntu"
+      - ansible_distribution_major_version in ["22", "24"]
+    fail_msg: >-
+      This kit targets Ubuntu 22.04/24.04 (found
+      {{ ansible_distribution }} {{ ansible_distribution_version }}).
+      MongoDB 8.0 and the Open5GS PPA are only published for those.
+    quiet: true
+
+- name: Set the hostname
+  ansible.builtin.hostname:
+    name: "{{ base_hostname }}"
+  when: base_hostname | length > 0
+  notify: Restart systemd-logind
+
+- name: Wait for any in-flight apt operation (fresh cloud images run cloud-init)
+  ansible.builtin.shell: |
+    command -v fuser >/dev/null 2>&1 || exit 0
+    for i in $(seq 1 60); do
+      if ! fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock \
+                 /var/lib/apt/lists/lock /var/cache/debconf/config.dat >/dev/null 2>&1; then
+        exit 0
+      fi
+      sleep 5
+    done
+    exit 0
+  changed_when: false
+  check_mode: false
+
+- name: Install the bootstrap prerequisites
+  ansible.builtin.apt:
+    name: "{{ base_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  retries: 3
+  delay: 10
+  register: base_apt
+  until: base_apt is succeeded
+
+- name: Read the current timezone
+  ansible.builtin.command: timedatectl show -p Timezone --value
+  register: base_current_tz
+  changed_when: false
+  check_mode: false
+
+- name: Set the timezone
+  ansible.builtin.command: "timedatectl set-timezone {{ base_timezone }}"
+  when: base_current_tz.stdout | trim != base_timezone
+  changed_when: true
+
+- name: Create the state directory used by this kit's idempotency markers
+  ansible.builtin.file:
+    path: "{{ base_ansible_state_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Optional and off by default: a lab VM with little RAM benefits from swap
+# before `docker compose build`, but creating a swapfile is not something to do
+# silently on an unknown host. Enable with -e base_swap_size_mb=4096.
+- name: Create the swapfile
+  when: base_swap_size_mb | int > 0
+  block:
+    - name: Check for an existing swapfile
+      ansible.builtin.stat:
+        path: /swapfile
+      register: base_swapfile
+
+    - name: Allocate the swapfile
+      ansible.builtin.command: "fallocate -l {{ base_swap_size_mb }}M /swapfile"
+      when: not base_swapfile.stat.exists
+      args:
+        creates: /swapfile
+
+    - name: Restrict the swapfile
+      ansible.builtin.file:
+        path: /swapfile
+        owner: root
+        group: root
+        mode: "0600"
+      when: not base_swapfile.stat.exists
+
+    - name: Format the swapfile
+      ansible.builtin.command: mkswap /swapfile
+      when: not base_swapfile.stat.exists
+      changed_when: true
+
+    - name: Enable the swapfile
+      ansible.builtin.command: swapon /swapfile
+      when: not base_swapfile.stat.exists
+      changed_when: true
+
+    - name: Persist the swapfile in fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        line: "/swapfile none swap sw 0 0"
+        state: present
+  rescue:
+    - name: Warn that swap could not be created
+      ansible.builtin.debug:
+        msg: "WARNING: could not create swap ({{ ansible_failed_result.msg | default('unknown') }}). Continuing without it."

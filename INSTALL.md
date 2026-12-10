@@ -22,6 +22,32 @@ Complete step-by-step installation instructions for deploying the Open5GS Networ
 
 ---
 
+## One-command install (recommended for a fresh host)
+
+If you want a complete Core 4G + NMS + IMS/VoLTE machine and nothing else on
+it, the repository now ships an Ansible kit that does the whole thing — base OS,
+Docker, MongoDB, the 17 Open5GS NFs, the NMS stack, the core network
+configuration (PLMN, binds, UE pools, NAT), IMS/VoLTE and the test subscribers:
+
+```bash
+sudo apt-get update && sudo apt-get install -y git
+git clone https://github.com/vllarena/CORE4G-NMS-IMS.git
+cd CORE4G-NMS-IMS
+sudo ./deploy/ansible/run-local.sh
+```
+
+It prints the UI URL, the user (`admin`) and the generated password when it
+finishes, and it is idempotent — re-running is safe and much faster than the
+first pass. A fresh host takes 40–60 minutes, most of it the Docker image build
+and the IMS package install.
+
+The sections below describe the same deployment step by step, which is what you
+want for an existing host, an unusual network layout, or for understanding what
+the kit did. Multi-site (several machines over SSH) is documented in
+[`deploy/ansible/README.md`](deploy/ansible/README.md).
+
+---
+
 ## System Requirements
 
 ### Tested Platform

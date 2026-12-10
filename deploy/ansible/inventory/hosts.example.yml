@@ -1,0 +1,59 @@
+---
+# Multi-site lab inventory (two self-contained sites, same PLMN/pools).
+#
+# Copy to inventory/hosts.yml and adjust:
+#   cp inventory/hosts.example.yml inventory/hosts.yml
+#
+# Secrets (nms_admin_password) go in a vault file, not here:
+#   ansible-vault create playbooks/group_vars/all/vault.yml
+# with a single line:
+#   vault_nms_admin_password: "your-password"
+#
+# Both sites are independent: each has its own MME/SGW/UPF, MongoDB, DNS, PCRF
+# and IMS instance. They deliberately share PLMN 001/01 and the same UE pools
+# because no radio sees both MMEs at once; if you ever connect an eNB that can
+# reach both, give each site a distinct `nms_plmn_mnc`.
+all:
+  children:
+    core4g:
+      hosts:
+        site-253:
+          ansible_host: 192.168.168.253
+          # User with passwordless sudo (or use --ask-become-pass).
+          ansible_user: agente
+          ansible_become: true
+          site_id: site-253
+          # Address every NF and IMS service binds to. Must already be on the
+          # host's own NIC: Auto-Config refuses to write an unbindable address.
+          core_ip: 192.168.168.253
+          # Interface carrying the default route (NAT for UE internet).
+          wan_interface: ens18
+          nms_plmn_mcc: "001"
+          nms_plmn_mnc: "01"
+          nms_tac: 1
+          nms_internet_pool: 192.168.200.0/24
+          nms_internet_gateway: 192.168.200.1
+          nms_ims_pool: 192.168.201.0/24
+          nms_ims_gateway: 192.168.201.1
+        site-254:
+          ansible_host: 192.168.168.254
+          ansible_user: agente
+          ansible_become: true
+          site_id: site-254
+          core_ip: 192.168.168.254
+          wan_interface: ens18
+          nms_plmn_mcc: "001"
+          nms_plmn_mnc: "01"
+          nms_tac: 1
+          nms_internet_pool: 192.168.200.0/24
+          nms_internet_gateway: 192.168.200.1
+          nms_ims_pool: 192.168.201.0/24
+          nms_ims_gateway: 192.168.201.1
+      vars:
+        # Both sites build locally by default. To use a registry instead:
+        #   nms_images_mode: pull
+        #   nms_registry: registry.example.org
+        #   nms_image_tag: "2026.12.10"
+        nms_images_mode: build
+        nms_source: git
+        nms_repo_version: main

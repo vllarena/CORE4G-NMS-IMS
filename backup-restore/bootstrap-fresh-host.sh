@@ -50,6 +50,11 @@ FIRST_RUN_PASSWORD="${FIRST_RUN_PASSWORD:-}"
 MONGO_MODE="${MONGO_MODE:-auto}"
 SKIP_FIREWALL="${SKIP_FIREWALL:-0}"
 SKIP_DOCKER_BUILD="${SKIP_DOCKER_BUILD:-0}"
+# Set to 1 to stop after everything is installed and leave the compose stack
+# untouched. deploy/ansible uses this: it installs the host, then decides
+# itself whether to build locally or pull pre-built images (a pull has to
+# happen after Docker exists but before `up`, which this script cannot know).
+SKIP_COMPOSE_UP="${SKIP_COMPOSE_UP:-0}"
 ASSUME_YES=0
 
 for arg in "$@"; do
@@ -346,19 +351,23 @@ log "9/10 — Build and start the NMS"
 if [[ "$SKIP_DOCKER_BUILD" != "1" ]]; then
   (cd "$REPO_ROOT" && docker compose build --no-cache)
 fi
-(cd "$REPO_ROOT" && docker compose up -d)
+if [[ "$SKIP_COMPOSE_UP" == "1" ]]; then
+  log "Skipping docker compose up (SKIP_COMPOSE_UP=1)"
+else
+  (cd "$REPO_ROOT" && docker compose up -d)
 
-echo -n "Waiting for backend health check"
-for _ in $(seq 1 60); do
-  if curl -sf http://localhost:3001/api/health >/dev/null 2>&1; then
-    echo " OK"
-    break
+  echo -n "Waiting for backend health check"
+  for _ in $(seq 1 60); do
+    if curl -sf http://localhost:3001/api/health >/dev/null 2>&1; then
+      echo " OK"
+      break
+    fi
+    echo -n "."
+    sleep 5
+  done
+  if ! curl -sf http://localhost:3001/api/health >/dev/null 2>&1; then
+    warn "Backend did not report healthy within 5 minutes — check: docker compose logs backend"
   fi
-  echo -n "."
-  sleep 5
-done
-if ! curl -sf http://localhost:3001/api/health >/dev/null 2>&1; then
-  warn "Backend did not report healthy within 5 minutes — check: docker compose logs backend"
 fi
 
 # ---------------------------------------------------------------------------

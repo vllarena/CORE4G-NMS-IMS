@@ -1,0 +1,53 @@
+---
+# Full deployment: base OS -> NMS -> core network config -> IMS -> subscribers.
+#
+#   Student, on the machine itself:
+#     sudo ./deploy/ansible/run-local.sh
+#
+#   Lab / remote:
+#     ./deploy/ansible/run.sh -i deploy/ansible/inventory/hosts.yml --ask-vault-pass
+#
+# Each site is provisioned completely before the next one starts (serial: 1),
+# because an IMS install can take 20 minutes and a failure should stop the run
+# rather than leave two half-built sites.
+- name: Core 4G + IMS/VoLTE site
+  hosts: core4g
+  serial: 1
+  any_errors_fatal: true
+  gather_facts: true
+  pre_tasks:
+    - name: Resolve the admin password (vault value wins when the inline var is empty)
+      ansible.builtin.set_fact:
+        nms_admin_password: >-
+          {{ nms_admin_password
+             if (nms_admin_password | length > 0)
+             else (vault_nms_admin_password | default('')) }}
+      no_log: true
+
+    - name: Refuse to continue without an admin password
+      ansible.builtin.assert:
+        that:
+          - nms_admin_password | length >= 8
+        fail_msg: >-
+          No admin password. Pass -e nms_admin_password=... or create
+          playbooks/group_vars/all/vault.yml with vault_nms_admin_password.
+        quiet: true
+
+    - name: Refuse to continue without core_ip
+      ansible.builtin.assert:
+        that:
+          - core_ip is defined
+          - core_ip | length > 0
+        fail_msg: "core_ip must be set for {{ inventory_hostname }} (the address NFs bind to)."
+        quiet: true
+
+  # `when` on a role entry is evaluated per host and skips the whole role, so
+  # an operator who has already wired the core by hand can set
+  # nms_configure_core=false and keep only the NMS deployment.
+  roles:
+    - role: base_os
+    - role: nms_deploy
+    - role: nms_configure
+    - role: subscribers
+      when: nms_manage_subscribers | bool
+    - role: verify

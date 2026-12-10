@@ -1,0 +1,204 @@
+---
+- name: Assert the source path is known
+  ansible.builtin.assert:
+    that:
+      - nms_source_path | length > 0
+    fail_msg: "nms_source_path is empty."
+    quiet: true
+
+- name: Clone or update the repository at the requested revision
+  ansible.builtin.git:
+    repo: "{{ nms_repo_url }}"
+    dest: "{{ nms_source_path }}"
+    version: "{{ nms_repo_version }}"
+    update: true
+    force: false
+  when: nms_source == "git"
+  register: nms_clone
+
+- name: Assert a local checkout was supplied
+  ansible.builtin.stat:
+    path: "{{ nms_source_path }}/docker-compose.yml"
+  register: nms_local_checkout
+  when: nms_source == "local"
+
+- name: Fail when the local checkout is missing
+  ansible.builtin.assert:
+    that:
+      - nms_local_checkout.stat.exists
+    fail_msg: "nms_source=local but {{ nms_source_path }}/docker-compose.yml does not exist."
+    quiet: true
+  when: nms_source == "local"
+
+- name: Detect whether .env already exists
+  ansible.builtin.stat:
+    path: "{{ nms_source_path }}/.env"
+  register: nms_env_stat
+
+- name: Create .env from the shipped example
+  ansible.builtin.copy:
+    src: "{{ nms_source_path }}/.env.example"
+    dest: "{{ nms_source_path }}/.env"
+    remote_src: true
+    mode: "0600"
+    force: false
+  when: not nms_env_stat.stat.exists
+
+# Values are set key by key rather than rendering a 400-line template. The
+# example file is the documented source of truth for everything else, and a
+# template here would silently drift from it on the next upstream change.
+- name: Point the NMS at this host
+  ansible.builtin.lineinfile:
+    path: "{{ nms_source_path }}/.env"
+    regexp: "^NMS_HOST="
+    line: "NMS_HOST={{ nms_public_host }}"
+
+- name: Set the Nginx port
+  ansible.builtin.lineinfile:
+    path: "{{ nms_source_path }}/.env"
+    regexp: "^NGINX_PORT="
+    line: "NGINX_PORT={{ nms_nginx_port }}"
+
+- name: Set the first-run admin password
+  ansible.builtin.lineinfile:
+    path: "{{ nms_source_path }}/.env"
+    regexp: "^FIRST_RUN_PASSWORD="
+    line: "FIRST_RUN_PASSWORD={{ nms_admin_password }}"
+  no_log: true
+
+- name: Set the container timezone
+  ansible.builtin.lineinfile:
+    path: "{{ nms_source_path }}/.env"
+    regexp: "^TZ="
+    line: "TZ={{ nms_timezone | default('Europe/Madrid') }}"
+
+# Only written when a value was supplied, so a plain `docker compose up` from a
+# hand-made .env keeps whatever the operator already set.
+- name: Set the Grafana admin password
+  ansible.builtin.lineinfile:
+    path: "{{ nms_source_path }}/.env"
+    regexp: "^GF_ADMIN_PASSWORD="
+    line: "GF_ADMIN_PASSWORD={{ nms_grafana_password }}"
+  when: nms_grafana_password | length > 0
+  no_log: true
+
+- name: Set the GenieACS UI JWT secret
+  ansible.builtin.lineinfile:
+    path: "{{ nms_source_path }}/.env"
+    regexp: "^GENIEACS_UI_JWT_SECRET="
+    line: "GENIEACS_UI_JWT_SECRET={{ nms_genieacs_jwt }}"
+  when: nms_genieacs_jwt | length > 0
+  no_log: true
+
+- name: Name the images compose should build or pull
+  ansible.builtin.lineinfile:
+    path: "{{ nms_source_path }}/.env"
+    regexp: "^NMS_{{ item.key }}="
+    line: "NMS_{{ item.key }}={{ item.value }}"
+    insertafter: EOF
+  loop:
+    - { key: BACKEND_IMAGE, value: "{{ nms_backend_image }}" }
+    - { key: FRONTEND_IMAGE, value: "{{ nms_frontend_image }}" }
+  loop_control:
+    label: "NMS_{{ item.key }}"
+
+- name: Enable the IMS module (needed for the VoLTE steps that follow)
+  ansible.builtin.lineinfile:
+    path: "{{ nms_source_path }}/.env"
+    regexp: "^ENABLE_IMS_MODULE="
+    line: "ENABLE_IMS_MODULE=true"
+  when: nms_configure_ims | default(true)
+
+# Host installation only: packages, Node, Docker, MongoDB, Open5GS, logrotate,
+# .env, backup dirs, firewall. Deliberately no build and no `compose up` — this
+# role decides those itself, because a pull has to happen after Docker exists
+# and before the stack starts.
+- name: Install the host prerequisites (bootstrap-fresh-host.sh)
+  ansible.builtin.command:
+    cmd: "{{ nms_source_path }}/backup-restore/bootstrap-fresh-host.sh -y"
+    chdir: "{{ nms_source_path }}"
+  environment:
+    MONGO_MODE: "{{ nms_mongo_mode }}"
+    FIRST_RUN_PASSWORD: "{{ nms_admin_password }}"
+    SKIP_DOCKER_BUILD: "1"
+    SKIP_COMPOSE_UP: "1"
+    SKIP_FIREWALL: "{{ '1' if nms_skip_firewall else '0' }}"
+  register: nms_bootstrap
+  changed_when: false
+
+- name: Inspect the local backend image
+  ansible.builtin.command:
+    cmd: "docker image inspect {{ nms_backend_image }}"
+  register: nms_backend_image_check
+  changed_when: false
+  failed_when: false
+
+- name: Inspect the local frontend image
+  ansible.builtin.command:
+    cmd: "docker image inspect {{ nms_frontend_image }}"
+  register: nms_frontend_image_check
+  changed_when: false
+  failed_when: false
+
+- name: Decide whether the images must be built
+  ansible.builtin.set_fact:
+    nms_build_needed: >-
+      {{ nms_force_build
+         or nms_backend_image_check.rc != 0
+         or nms_frontend_image_check.rc != 0 }}
+
+- name: Assert a registry is configured for pull mode
+  ansible.builtin.assert:
+    that:
+      - nms_images_mode != "pull" or nms_registry | length > 0
+    fail_msg: "nms_images_mode=pull requires nms_registry (and a prior docker login)."
+    quiet: true
+
+- name: Pull pre-built images
+  ansible.builtin.command:
+    cmd: docker compose pull backend frontend
+    chdir: "{{ nms_source_path }}"
+  when: nms_images_mode == "pull"
+  register: nms_pull
+  changed_when: "'Pulled' in nms_pull.stdout"
+
+- name: Build the images locally
+  ansible.builtin.command:
+    cmd: docker compose build
+    chdir: "{{ nms_source_path }}"
+  when:
+    - nms_images_mode == "build"
+    - nms_build_needed | bool
+  register: nms_build
+  changed_when: true
+
+- name: Start the NMS stack
+  ansible.builtin.command:
+    cmd: docker compose up -d --remove-orphans
+    chdir: "{{ nms_source_path }}"
+  register: nms_compose_up
+  changed_when: "'Started' in nms_compose_up.stdout or 'Created' in nms_compose_up.stdout or 'Recreated' in nms_compose_up.stdout"
+
+- name: Wait for the backend to listen
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: 3001
+    timeout: 300
+
+- name: Wait for the backend health endpoint
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:3001/api/health"
+    status_code: 200
+    return_content: true
+  register: nms_health
+  until: nms_health.status | default(0) == 200
+  retries: 60
+  delay: 5
+
+- name: Show the deployment summary
+  ansible.builtin.debug:
+    msg:
+      - "NMS root: {{ nms_source_path }}"
+      - "Images:   {{ nms_backend_image }} / {{ nms_frontend_image }} ({{ nms_images_mode }})"
+      - "UI:       http://{{ nms_public_host }}:{{ nms_nginx_port }}/"
+      - "User:     {{ nms_admin_user }}"
