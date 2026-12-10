@@ -1,0 +1,5 @@
+# Real inventories and vault files hold host addresses and passwords — the
+# shipped .example files are the templates.
+inventory/hosts.yml
+playbooks/group_vars/all/vault.yml
+*.retry
